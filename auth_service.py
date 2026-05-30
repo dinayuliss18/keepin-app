@@ -8,8 +8,9 @@ from database import get_auth_db_conn, fetch_one, execute_query # Pastikan execu
 
 app = FastAPI(title="KeepIn Auth Service")
 
-# Konfigurasi untuk verifikasi password yang di-hash (Bcrypt)
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# Konfigurasi untuk verifikasi password yang di-hash.
+# pbkdf2_sha256 dipakai agar stabil tanpa dependency bcrypt eksternal.
+pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 # ==================== VALIDASI DATA (PYDANTIC) ====================
 class LoginRequest(BaseModel):

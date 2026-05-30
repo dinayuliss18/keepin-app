@@ -1,21 +1,11 @@
 # booking_service.py
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel
-import psycopg2
 from psycopg2.extras import RealDictCursor
-from datetime import date
+
+from database import get_booking_db_conn
 
 app = FastAPI(title="KeepIn Booking Service")
-
-# --- KONEKSI DATABASE BOOKING_DB ---
-def get_booking_db_conn():
-    return psycopg2.connect(
-        host="localhost",
-        port="5432",
-        database="booking_db", # Mengarah ke database khusus booking
-        user="postgres",       # Sesuaikan dengan user PostgreSQL-mu
-        password="password_kamu" # Sesuaikan dengan password PostgreSQL-mu
-    )
 
 # --- SCHEMA REQUEST VALIDATION ---
 class CreateBookingRequest(BaseModel):
@@ -60,7 +50,20 @@ def create_booking(data: CreateBookingRequest):
 @app.get("/api/booking/user/{id_user}")
 def get_user_bookings(id_user: int):
     """Endpoint untuk mengambil semua riwayat booking milik penyewa tertentu"""
-    query = "SELECT * FROM booking WHERE id_user = %s ORDER BY id_booking DESC"
+    query = """
+        SELECT
+            id_booking,
+            id_user,
+            id_loker,
+            nama_tempat,
+            durasi_sewa,
+            total_biaya,
+            status_booking,
+            created_at
+        FROM booking
+        WHERE id_user = %s
+        ORDER BY id_booking DESC
+    """
     try:
         conn = get_booking_db_conn()
         cur = conn.cursor(cursor_factory=RealDictCursor)
@@ -69,6 +72,60 @@ def get_user_bookings(id_user: int):
         cur.close()
         conn.close()
         return {"status": "success", "data": bookings}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database Error: {str(e)}")
+
+
+@app.get("/api/booking/{id_booking}")
+def get_booking_detail(id_booking: int):
+    """Endpoint untuk validasi data booking dari service lain seperti payment."""
+    query = "SELECT * FROM booking WHERE id_booking = %s"
+    try:
+        conn = get_booking_db_conn()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        cur.execute(query, (id_booking,))
+        booking = cur.fetchone()
+        cur.close()
+        conn.close()
+
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking tidak ditemukan")
+
+        return {"status": "success", "data": booking}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database Error: {str(e)}")
+
+
+@app.patch("/api/booking/{id_booking}/status")
+def update_booking_status(id_booking: int, status_booking: str):
+    """Endpoint sederhana untuk update status booking dari payment service."""
+    allowed_statuses = {"PENDING", "PAID", "CANCELLED"}
+    if status_booking.upper() not in allowed_statuses:
+        raise HTTPException(status_code=400, detail="Status booking tidak valid")
+
+    query = """
+        UPDATE booking
+        SET status_booking = %s
+        WHERE id_booking = %s
+        RETURNING id_booking, status_booking
+    """
+    try:
+        conn = get_booking_db_conn()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        cur.execute(query, (status_booking.upper(), id_booking))
+        result = cur.fetchone()
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        if not result:
+            raise HTTPException(status_code=404, detail="Booking tidak ditemukan")
+
+        return {"status": "success", "data": result}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database Error: {str(e)}")
 

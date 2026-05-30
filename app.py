@@ -4,12 +4,40 @@ import streamlit as st
 import requests
 from io import BytesIO
 import base64
+from datetime import date, time
+from urllib.parse import quote_plus
+from payment_client import get_booking_payments, process_payment
 
 # URL Endpoints Microservice Auth
 AUTH_LOGIN_URL = "http://127.0.0.1:8000/api/auth/login"
 AUTH_REGISTER_URL = "http://127.0.0.1:8000/api/auth/register"
 BOOKING_SERVICE_URL = "http://127.0.0.1:8001/api/booking"
 LOKER_SERVICE_URL = "http://127.0.0.1:8002/api/loker"
+
+JOGJA_LOCATIONS = [
+    "Malioboro Mall, Yogyakarta",
+    "Plaza Ambarrukmo, Yogyakarta",
+    "Hartono Mall Yogyakarta",
+    "Jogja City Mall, Yogyakarta",
+    "Galeria Mall Yogyakarta",
+    "Stasiun Tugu Yogyakarta",
+    "Stasiun Lempuyangan, Yogyakarta",
+    "Terminal Giwangan, Yogyakarta",
+    "Universitas Gadjah Mada, Yogyakarta",
+    "Bandara Adisutjipto, Yogyakarta",
+]
+
+DAILY_PRICE_CAPS = {
+    "small": 50000,
+    "medium": 80000,
+    "large": 120000,
+}
+
+
+def get_daily_locker_rate(tipe_loker, harga_per_jam):
+    tipe_key = str(tipe_loker).lower()
+    cap = DAILY_PRICE_CAPS.get(tipe_key, harga_per_jam * 8)
+    return min(float(harga_per_jam) * 8, float(cap))
 
 try:
     icon_img = Image.open("./src/images/icon.png")
@@ -201,7 +229,10 @@ elif st.session_state["current_page"] == "register":
                 }
                 try:
                     response = requests.post(AUTH_REGISTER_URL, json=payload)
-                    res_data = response.json()
+                    try:
+                        res_data = response.json()
+                    except ValueError:
+                        res_data = {"detail": response.text or "Server tidak mengembalikan JSON"}
                     
                     if response.status_code == 201:
                         st.success(f"🎉 {res_data['message']}")
@@ -320,7 +351,7 @@ elif st.session_state["current_page"] == "dashboard":
                 # Filter Area Pencarian (Mockup Atas)
                 col_f1, col_f2 = st.columns([2, 1])
                 with col_f1:
-                    lokasi_pilihan = st.selectbox("Pilih Lokasi / Mall terdekat:", ["Kuningan City Mall, Jakarta Selatan", "Mall Ambasador, Jakarta Selatan", "Kota Kasablanka, Jakarta Selatan"])
+                    lokasi_pilihan = st.selectbox("Pilih Lokasi Loker di Yogyakarta:", JOGJA_LOCATIONS)
                 with col_f2:
                     st.write("##") # Spacer penjajaran
                     st.button("🔍 Perbarui Lokasi", use_container_width=True)
@@ -383,14 +414,39 @@ elif st.session_state["current_page"] == "dashboard":
 
                 with col_det_left:
                     st.markdown("#### 📍 Lokasi Penempatan Fisik Loker")
-                    # Embed Google Maps interaktif tiruan figma untuk Kuningan City Mall
-                    st.markdown("""
-                        <iframe src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3966.307222459998!2d106.8277259747506!3d-6.223165260950669!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x2e69f3f4b5003b57%3A0x6bda19a9cf582!2sKuningan%20City!5e0!3m2!1sid!2sid!4v1710000000000!5m2!1sid!2sid" 
+                    maps_query = quote_plus(st.session_state["temp_lokasi"])
+                    st.markdown(f"""
+                        <iframe src="https://www.google.com/maps?q={maps_query}&output=embed"
                         width="100%" height="220" style="border:0; border-radius:12px; margin-bottom:20px;" allowfullscreen="" loading="lazy"></iframe>
                     """, unsafe_allow_html=True)
                     
                     st.markdown("#### 📆 Atur Durasi Penggunaan")
-                    durasi = st.number_input("Berapa hari Anda ingin menyewa loker ini?", min_value=1, max_value=30, value=1, step=1)
+                    col_time_1, col_time_2 = st.columns(2)
+                    with col_time_1:
+                        tanggal_mulai = st.date_input("Tanggal mulai", value=date.today(), min_value=date.today())
+                    with col_time_2:
+                        jam_mulai = st.time_input("Jam mulai", value=time(9, 0))
+
+                    pilihan_durasi = st.radio(
+                        "Pilih paket durasi:",
+                        ["Per Jam", "Harian"],
+                        horizontal=True
+                    )
+                    if pilihan_durasi == "Per Jam":
+                        durasi = st.number_input("Durasi sewa (jam)", min_value=1, max_value=24, value=2, step=1)
+                        durasi_jam = int(durasi)
+                        harga_satuan = float(st.session_state["temp_harga"])
+                        satuan_harga = "Jam"
+                        label_durasi = f"{durasi_jam} Jam"
+                        total_harga = durasi_jam * harga_satuan
+                    else:
+                        durasi = st.number_input("Durasi sewa (hari)", min_value=1, max_value=30, value=1, step=1)
+                        durasi_hari = int(durasi)
+                        durasi_jam = durasi_hari * 24
+                        harga_satuan = get_daily_locker_rate(st.session_state["temp_tipe"], st.session_state["temp_harga"])
+                        satuan_harga = "Hari"
+                        label_durasi = f"{durasi_hari} Hari"
+                        total_harga = durasi_hari * harga_satuan
                     
                     st.markdown("#### 💳 Metode Pembayaran")
                     metode_bayar = st.radio("Pilih Opsi Pembayaran:", ["QRIS (Otomatis)", "Transfer Bank Manual", "KeepIn Wallet"], horizontal=True)
@@ -398,17 +454,15 @@ elif st.session_state["current_page"] == "dashboard":
                 with col_det_right:
                     st.markdown("#### 📊 Ringkasan Biaya")
                     
-                    # Kalkulasi live harga
-                    total_harga = durasi * st.session_state["temp_harga"]
-                    
                     # Komponen Ringkasan HTML bergaya Figma Premium
                     st.markdown(f"""
                         <div class="summary-card">
                             <div class="summary-row"><span>Lokasi</span><strong>{st.session_state['temp_lokasi']}</strong></div>
                             <div class="summary-row"><span>ID Loker</span><strong>{st.session_state['temp_id_loker']}</strong></div>
                             <div class="summary-row"><span>Tipe / Ukuran</span><strong>{st.session_state['temp_tipe']}</strong></div>
-                            <div class="summary-row"><span>Harga Satuan</span><strong>Rp {st.session_state['temp_harga']:,.0f} / Hari</strong></div>
-                            <div class="summary-row"><span>Durasi Kontrak</span><strong>{durasi} Hari</strong></div>
+                            <div class="summary-row"><span>Mulai</span><strong>{tanggal_mulai.strftime('%d/%m/%Y')} {jam_mulai.strftime('%H:%M')}</strong></div>
+                            <div class="summary-row"><span>Harga Satuan</span><strong>Rp {harga_satuan:,.0f} / {satuan_harga}</strong></div>
+                            <div class="summary-row"><span>Durasi Kontrak</span><strong>{label_durasi}</strong></div>
                             <div class="summary-row"><span>Metode</span><strong>{metode_bayar}</strong></div>
                             <div class="summary-total"><span>Total Tagihan</span><span>Rp {total_harga:,.0f}</span></div>
                         </div>
@@ -423,7 +477,7 @@ elif st.session_state["current_page"] == "dashboard":
                             "id_user": int(st.session_state["id_user"]),
                             "id_loker": str(st.session_state["temp_id_loker"]),
                             "nama_tempat": str(st.session_state["temp_lokasi"]),
-                            "durasi_sewa": int(durasi),
+                            "durasi_sewa": int(durasi_jam),
                             "total_biaya": float(total_harga)
                         }
                         
@@ -433,7 +487,15 @@ elif st.session_state["current_page"] == "dashboard":
                             
                             if res.status_code == 201:
                                 data_res = res.json()
+                                payment_payload = {
+                                    "booking_id": int(data_res["booking_id"]),
+                                    "payment_method": metode_bayar,
+                                    "amount": float(total_harga)
+                                }
+                                payment_res = process_payment(payment_payload)
                                 st.success(f"🎉 {data_res['message']} (ID Transaksi: #{data_res['booking_id']})")
+                                if payment_res.get("payment"):
+                                    st.info(f"Referensi pembayaran: {payment_res['payment']['reference']}")
                                 st.balloons()
                                 
                                 # Reset data langkah penampung
@@ -444,6 +506,9 @@ elif st.session_state["current_page"] == "dashboard":
                                 st.rerun()
                             else:
                                 st.error(f"❌ Gagal memproses data booking: {res.json().get('detail')}")
+                        except requests.exceptions.HTTPError as e:
+                            detail = e.response.json().get("detail", e.response.text) if e.response is not None else str(e)
+                            st.warning(f"Booking berhasil dibuat, tetapi pembayaran gagal diproses: {detail}")
                         except Exception as e:
                             st.error("❌ Gagal terhubung ke server backend `booking_service.py` di Port 8001. Pastikan service sudah dinyalakan!")
 
@@ -464,9 +529,25 @@ elif st.session_state["current_page"] == "dashboard":
                         for b in daftar_booking:
                             with st.expander(f"📦 Order ID #{b['id_booking']} - {b['nama_tempat']} ({b['status_booking']})"):
                                 st.write(f"- **Unit Loker:** {b['id_loker']}")
-                                st.write(f"- **Tanggal Transaksi:** {b['tgl_booking']}")
-                                st.write(f"- **Durasi Sewa:** {b['durasi_sewa']} Hari")
+                                st.write(f"- **Tanggal Transaksi:** {b['created_at']}")
+                                st.write(f"- **Durasi Sewa:** {b['durasi_sewa']} Jam")
                                 st.markdown(f"- **Total Bayar:** <span style='color:#52D1A2; font-weight:bold;'>Rp {b['total_biaya']:,.0f}</span>", unsafe_allow_html=True)
+                                try:
+                                    payment_history = get_booking_payments(b["id_booking"]).get("data", [])
+                                    if payment_history:
+                                        latest_payment = payment_history[0]
+                                        st.success(f"Pembayaran {latest_payment['status']} via {latest_payment['method']} - Ref: {latest_payment['reference']}")
+                                    elif b["status_booking"] == "PENDING":
+                                        if st.button("Bayar Sekarang", key=f"pay_pending_{b['id_booking']}"):
+                                            process_payment({
+                                                "booking_id": int(b["id_booking"]),
+                                                "payment_method": "QRIS (Otomatis)",
+                                                "amount": float(b["total_biaya"])
+                                            })
+                                            st.success("Pembayaran berhasil diproses.")
+                                            st.rerun()
+                                except Exception:
+                                    st.caption("Detail pembayaran belum bisa dimuat. Pastikan payment_service.py aktif di port 8003.")
                 else:
                     st.error("❌ Gagal menarik data riwayat booking.")
             except Exception as e:
